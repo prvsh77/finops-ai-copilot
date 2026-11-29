@@ -49,6 +49,17 @@ test("query layer rejects plain objects as conditions (no operator injection)", 
   assert.equal(matches({ n: 6 }, { n: op.range({ gte: 1, lte: 5 }) }), false);
 });
 
+test("npm scripts: API and database commands load .env if present; test commands never do", async () => {
+  const pkg = JSON.parse(await readFile(fileURLToPath(new URL("../../../package.json", import.meta.url)), "utf8"));
+  for (const name of ["api:dev", "api:start", "api:seed", "db:migrate", "db:migrate:dry-run", "db:migrate:status", "db:import"]) {
+    assert.match(pkg.scripts[name], /^node --env-file-if-exists=\.env /, `${name} should load .env when present`);
+  }
+  // Tests must never pick up real database credentials from .env.
+  for (const name of ["test", "test:pg"]) assert.doesNotMatch(pkg.scripts[name], /env-file/, `${name} must not load .env`);
+  // --env-file-if-exists needs Node >= 22.9.
+  assert.match(pkg.engines?.node ?? "", /^>=22\.9/);
+});
+
 test("rate limiter discards expired buckets", async () => {
   const req = {};
   for (let i = 0; i < 50; i++) rateLimit(req, `k${i}`, 5, 10);

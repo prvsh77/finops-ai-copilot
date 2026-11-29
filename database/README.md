@@ -26,7 +26,7 @@ npm run db:migrate:dry-run    # list what would be applied
 npm run db:migrate            # apply pending migrations
 ```
 
-Uses `DATABASE_URL_UNPOOLED` (falls back to `DATABASE_URL`) and the same TLS settings as the API.
+Uses `DATABASE_URL_UNPOOLED` — the **direct, non-pooler** connection (falls back to `DATABASE_URL` only when unset) — and the same TLS settings as the API. These scripts load `.env` automatically if present (shell variables win); when calling the files directly use `node --env-file=.env apps/api/src/db/migrate.mjs status`.
 
 How the runner works (`apps/api/src/db/migrate.mjs`):
 - Files must be named `NNNNN_name.sql`, numbered contiguously from `00001`, and must not contain `BEGIN`/`COMMIT`.

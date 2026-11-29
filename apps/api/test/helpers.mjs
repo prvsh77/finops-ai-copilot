@@ -14,6 +14,11 @@ export async function startServer(prefix = "finops-test-") {
     pgEnv = await provisionPostgres();
     Object.assign(process.env, pgEnv.env);
   } else {
+    // Force the throwaway file store: a DATABASE_URL exported in the developer's shell must never
+    // receive test writes. PostgreSQL runs only via TEST_DATA_BACKEND=postgres (PGlite or TEST_DATABASE_URL).
+    process.env.DATA_BACKEND = "json";
+    delete process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL_UNPOOLED;
     process.env.API_DATA_FILE = join(await mkdtemp(join(tmpdir(), prefix)), "data.json");
   }
   const { createAppServer } = await import("../src/server.mjs");

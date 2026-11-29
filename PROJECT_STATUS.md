@@ -9,7 +9,7 @@ This file tracks engineering milestones for FinOps AI Copilot. Each milestone is
 | ID | Priority | Milestone | Status |
 |----|----------|-----------|--------|
 | M1 | P0 | Security & financial-integrity fixes on the existing JSON-store backend | **Complete** |
-| M2 | P1 | PostgreSQL persistence (repositories on `pg`, migrations, transactions, pooling) | **Implemented & verified on PGlite; awaiting a real database** (see M2) |
+| M2 | P1 | PostgreSQL persistence (repositories on `pg`, migrations, transactions, pooling) | **Complete — verified on PostgreSQL 16 in CI** (run 46299449545) **and on Neon staging** (see M2.2); Render staging pending |
 | M3 | P1 | Auth hardening II (MFA secret encryption, invitations, last-admin guard, OAuth or remove stub) | Pending |
 | M4 | P1 | Decimal-safe money (NUMERIC + integer minor units end to end), ledger & reconciliation | Pending |
 | M5 | P2 | AI gateway reliability (timeouts, retries, fallback, no silent mock in prod, per-tenant metrics) | Pending |
@@ -19,22 +19,59 @@ This file tracks engineering milestones for FinOps AI Copilot. Each milestone is
 | M9 | P4 | Observability (structured logs, request logging without secrets, graceful shutdown), frontend tests, e2e | Pending |
 | M10 | P5 | Documentation brought in line with implemented behaviour | Pending |
 
-## M2.1 — Real PostgreSQL validation (blocked on credentials / approval)
+## M2.2 — Neon staging validation (**complete**; smoke-test cleanup pending)
 
-- Git audit (2026-11-30): branch `main` tracking `origin/main` at `2dac288`; staged = only the M1 `dev-data.json` removal; 74 modified + 19 untracked files, all M1/M2 work, no line-ending-only noise. Secret scan clean (only placeholders, CI throwaway credentials, test fixtures). `.env` absent and ignored; `apps/api/storage/*.json` ignored.
-- `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `TEST_DATABASE_URL`: not set in any scope; no `.env`. **No real-server validation has been run.**
-- Attempted a disposable local PostgreSQL 16.15 server (official binaries via `@embedded-postgres/windows-x64`, installed only in the session scratch directory). Starting it was blocked by the tool permission policy; awaiting your approval or Neon credentials.
-- Found and fixed: `pg` sends `statement_timeout` as a startup parameter, which connection poolers may reject. `DATABASE_STATEMENT_TIMEOUT_MS=0` now omits it (client-side query timeout still applies). Test added first. Neon-specific behaviour unverified.
-- CI reviewed (PostgreSQL 16 service, health check, per-process schemas, migrations twice, fatal steps, no secrets). Not executed: GitHub Actions runs only after a push; suite only run locally on Node 26 (CI uses Node 22).
-- Test results after M2.1 changes: `npm test` 63/63, `npm run test:pg` 63/63 (PGlite).
-- CI verification prep: feature branch `m1-m2-postgres` created from `2dac288` (not committed or pushed yet). Added an opposing-transfers deadlock test, a server-version check (`EXPECT_PG_MAJOR=16` fails the CI job if the suites did not run on PostgreSQL 16), and an IPv4-explicit outage proxy. Local: 65/65 on both backends (PGlite). Lockfile verified with `pnpm install --frozen-lockfile`.
-- **M2.1 is not verified until the `API tests (PostgreSQL 16)` workflow job passes.**
+All on the Neon `staging` branch (database `neondb`, server PostgreSQL 18.7), local API started with `.env`, 2026-11-29/30.
+
+- **Migrations:** 3 applied, 0 pending. `/api/v1/ready` → status `ready`, backend `postgres`, migrations 3 applied / 0 pending. Client connection: TLS 1.3 with certificate verification.
+- **Direct connection fixed and re-verified:** the migrations were originally applied while `DATABASE_URL_UNPOOLED` pointed at the pooler (a single runner, so no harm). It now points at the direct endpoint (same endpoint id, database and role as the pooled URL); `migrate.mjs status` over the direct connection reports 3 applied / 0 pending with all checksums matching the repository files.
+- **Live integration smoke test** (tag `SMOKE-M21-20261129T195648Z`): registered two dedicated organizations, logged in, created a transaction (123.45 INR) and read it back — **25/25 checks**; every stored field verified; the Neon row holds `amount` NUMERIC `123.4500`.
+- **Cross-tenant isolation:** Org B receives 404 for Org A's transaction and 0 search results — before and after restart.
+- **Duplicate import protection:** re-importing the same `external_id` → 409 `ALREADY_IMPORTED`; Neon still holds exactly one row; the rejected row was not written.
+- **Persistence across an actual API restart** (new process, PID changed): login and all 13 recorded transaction fields unchanged — **18/18 checks**.
+- **JSON store unchanged:** `apps/api/storage/dev-data.json` sha256 and mtime identical before/after and free of the tag; backend `postgres` throughout (no fallback). Post-checks **16/16**. Staging held no pre-existing business data, and nothing outside the two smoke-test organizations was written.
+- **Smoke-test data remains in staging and has not been cleaned up:** organizations `org_e67700a6-90d6-4914-ac12-2a5059f2e62f` and `org_a9ede5a5-e287-43d1-a87e-df18fb0e88ec`; users `usr_059b5dc3-10d0-43f3-99c9-9c69452eb8b4` and `usr_e41306e1-54ec-4fd5-b38a-f4c304c92a56`; transaction `txn_0c559aac-1a5c-4654-ba00-07ca955c49bb`; plus 5 sessions with refresh tokens and their audit entries. Cleanup SQL (scoped to these two org ids) awaits approval.
+- **Tooling found and fixed:** neither the app nor the npm scripts loaded `.env`. The `api:*` and `db:*` scripts now use `node --env-file-if-exists=.env` (shell/platform variables win; no effect on Render, which injects variables) and `engines.node >=22.9.0` is declared. Test scripts never load `.env`, and the JSON-mode test helper now clears `DATABASE_URL`/`DATABASE_URL_UNPOOLED` and forces the file store, so a `DATABASE_URL` exported in a developer shell can no longer receive test writes (previously it would have; caught by a failing test first).
+
+## M2.1 — Real PostgreSQL validation (**complete**: verified on PostgreSQL 16 in CI)
+
+### Result
+| Item | Value |
+|---|---|
+| GitHub Actions run | [46299449545](https://github.com/prvsh77/finops-ai-copilot/actions/runs/46299449545) (2026-11-30) |
+| Commit | `1c3bf15` — "M1 security fixes and M2 PostgreSQL persistence" |
+| Branch | `m1-m2-postgres` (pushed; not merged) |
+| Jobs | `API tests (PostgreSQL 16)` ✅ · `API tests (JSON store + PGlite)` ✅ · `Frontend build` ✅ — all three passed |
+
+Verified on a real PostgreSQL 16 server (`postgres:16` service; the job fails unless `EXPECT_PG_MAJOR=16` matches the server):
+- **Integration suites:** `pnpm test:pg` (every HTTP suite on PostgreSQL 16) and `pnpm test` (PostgreSQL-specific suites on the real server) passed. Each step fails on any test failure.
+- **Concurrency:** concurrent treasury transfers (no overdraft), simultaneous opposing transfers (no deadlock, balances conserved), concurrent same-key idempotent payments (exactly one created) and concurrent writes (none lost) — passed. This is the row-locking evidence PGlite could not provide.
+- **Rollback & migrations:** transaction rollback, aborted updates, rollback of a failing migration, checksum tamper detection, per-schema migrations, and the migration CLI run twice + status — passed.
+- **Tenant isolation:** HTTP isolation tests and composite-FK rejection of cross-organization references — passed.
+- **Connection loss:** 503 during outage, readiness 503, liveness 200, automatic recovery — passed.
+- **Node 22:** compatibility verified (CI runtime; local development used Node 26).
+- Exact test counts and the server minor version are in the job log (visible when signed in to GitHub; the public API does not expose logs).
+
+**M2.1 real-server verification is complete.**
+
+### Remaining work
+1. ~~**Neon staging validation**~~ — **done** (M2.2). The pooled connection worked with the default `statement_timeout` startup parameter, so `DATABASE_STATEMENT_TIMEOUT_MS=0` was not needed.
+2. **Render staging configuration:** set `NODE_ENV`, `JWT_SECRET` (≥ 32 chars), `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `CORS_ORIGIN`; pre-deploy command `npm run db:migrate`; health check `/api/v1/ready` (DEPLOYMENT.md). Note: the current Render service will not start on this code without these (or an explicit `DATA_BACKEND=json`).
+3. **GitHub Actions deprecation warning:** `actions/checkout`, `actions/setup-node` and `pnpm/action-setup` v4 run on the deprecated Node 20 action runtime; bump to newer majors when available. Not failing today.
+4. **Pull request and merge:** open a PR from `m1-m2-postgres` into `main`, review, merge after Render staging works.
+5. **Smoke-test cleanup on Neon staging** (or keep the tagged rows) — needs approval; SQL scoped to the two smoke-test org ids.
+
+### History (for context)
+- Git audit before commit: only the M1 `dev-data.json` removal was staged; all changes were M1/M2 work; secret scan clean (placeholders, CI throwaway credentials, test fixtures only); `.env` absent and ignored; `apps/api/storage/*.json` ignored.
+- No `DATABASE_URL` / `DATABASE_URL_UNPOOLED` / `TEST_DATABASE_URL` existed locally, so real-server validation moved to CI. A disposable local PostgreSQL 16.15 server was attempted (binaries in the session scratch directory only) but starting it was blocked by the tool permission policy and was not pursued.
+- Found and fixed: `pg` sends `statement_timeout` as a startup parameter, which poolers may reject; `DATABASE_STATEMENT_TIMEOUT_MS=0` now omits it (client-side query timeout still applies). Neon behaviour still to confirm.
+- Added before the CI run: opposing-transfers deadlock test, server-version assertion, IPv4-explicit outage proxy, CI trigger for pushes to `m1-m2-postgres`. Local (PGlite) before push: 65/65 on both backends; lockfile verified with `pnpm install --frozen-lockfile`.
 
 ## M2 — PostgreSQL persistence (implemented; production cut-over pending a database)
 
-No PostgreSQL database or `DATABASE_URL` exists yet. Everything below was built and tested against
-**PGlite 0.5.15 (PostgreSQL 18.6 compiled to WASM)** through the real `pg` driver. CI adds a PostgreSQL 16
-service job, which has **not run yet** (nothing has been pushed).
+Built and first tested against **PGlite 0.5.15 (PostgreSQL 18.6 compiled to WASM)** through the real `pg`
+driver; subsequently verified on a real PostgreSQL 16 server in CI (see M2.1). No staging/production
+database has been provisioned yet.
 
 ### Architecture
 - **Declarative repository contract** (`apps/api/src/db/query.mjs`, `core/repository.mjs`): `find / list / page / insert / update / updateMany / delete / transaction` with `where` objects (equality, `null`, `ne/gt/gte/lt/lte/in`). The 64 closure-predicate call sites and 34 direct store accesses were converted; business logic is unchanged.
@@ -152,4 +189,4 @@ TDD exceptions: the CORS-on-SSE/export and export allowlist tests were written a
 
 ## Deployment readiness
 
-Not production-ready. Blocking items: provision PostgreSQL and complete the M2 cut-over (DEPLOYMENT.md), run the CI PostgreSQL 16 job, Render env vars (`JWT_SECRET`, `DATABASE_URL`, `CORS_ORIGIN`), M5 (no silent mock AI in production).
+Not production-ready. PostgreSQL support is verified on a real PostgreSQL 16 server in CI and on Neon staging (migrations, readiness, live smoke test, restart persistence). Blocking items: Render staging configuration (env vars `NODE_ENV`, `JWT_SECRET`, `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `CORS_ORIGIN`; pre-deploy `npm run db:migrate`; health check `/api/v1/ready` — DEPLOYMENT.md), PR review and merge of `m1-m2-postgres`, M5 (no silent mock AI in production).

@@ -1,6 +1,6 @@
 # Production Deployment Guide
 
-The frontend is a static Vite build (Vercel). The API is a Node.js service (Render) backed by **PostgreSQL**.
+The frontend is a static Vite build (Vercel). The API is a Node.js (≥ 22.9, declared in `package.json` `engines`) service (Render) backed by **PostgreSQL**.
 Database operations — migrations, rollback, the JSON import, backups — are in [database/README.md](database/README.md).
 
 ---
@@ -12,7 +12,7 @@ Database operations — migrations, rollback, the JSON import, backups — are i
 | `NODE_ENV` | yes | `production` |
 | `JWT_SECRET` | yes | ≥ 32 random characters. The API refuses to start without it in production. |
 | `DATABASE_URL` | yes | Pooled connection string used by the running API. |
-| `DATABASE_URL_UNPOOLED` | recommended | Direct connection for migrations/import. Defaults to `DATABASE_URL`. Needed if `DATABASE_URL` points at a transaction-mode pooler. |
+| `DATABASE_URL_UNPOOLED` | required with a pooler | **Direct (non-pooler)** connection used by migrations and the JSON import tool (the migration runner's advisory lock needs a real session). Falls back to `DATABASE_URL` only when unset — never point it at a pooler host. |
 | `DATABASE_SSL_MODE` | no | `require` (default in production: TLS with certificate verification), `no-verify` (TLS without CA check — only if your provider's certificate cannot be verified), `disable` (refused in production). `sslmode` inside the URL is ignored. |
 | `DATABASE_CA_CERT` | no | PEM text or file path for a private CA. |
 | `DATABASE_POOL_MAX` | no | Default 10. Keep `instances × pool max` below the database's connection limit. |
@@ -21,6 +21,8 @@ Database operations — migrations, rollback, the JSON import, backups — are i
 | `DATA_BACKEND` | no | Leave unset when `DATABASE_URL` is set. Set `json` only to deliberately run the single-instance file store; production refuses to start on the file store otherwise. |
 
 Frontend (Vercel): `VITE_API_BASE_URL=https://<your-api>.onrender.com/api/v1`.
+
+**Where variables come from:** on Render they are injected into the environment. Locally, the `api:*` and `db:*` npm scripts load a `.env` file if one exists (`node --env-file-if-exists=.env`); variables already present in the environment always win over the file, so a stray `.env` can never override Render's settings. Running `node` directly does not read `.env` unless you pass `--env-file=.env`.
 
 ---
 
@@ -41,9 +43,9 @@ Frontend (Vercel): `VITE_API_BASE_URL=https://<your-api>.onrender.com/api/v1`.
 1. Create a project at console.neon.tech (choose the region closest to the Render service). It creates a `neondb` database and an owner role.
 2. In the project dashboard open **Connect** and copy two connection strings:
    - with **Connection pooling ON** (host contains `-pooler`) → `DATABASE_URL`
-   - with **Connection pooling OFF** (direct host) → `DATABASE_URL_UNPOOLED` (migrations need a direct connection for the advisory lock)
+   - with **Connection pooling OFF** (direct host, no `-pooler` in the hostname) → `DATABASE_URL_UNPOOLED` (migrations need a direct connection for the advisory lock). Both strings must use the same branch, database and role; they differ only in the hostname.
 3. Keep `DATABASE_SSL_MODE` unset (production default `require`): Neon's certificates verify against the public CA store.
-4. If the API cannot connect through the pooled URL with an error about an *unsupported startup parameter*, set `DATABASE_STATEMENT_TIMEOUT_MS=0`: the server-side `statement_timeout` startup parameter is then not sent (the client-side query timeout still applies). Not yet verified against Neon.
+4. If the API cannot connect through the pooled URL with an error about an *unsupported startup parameter*, set `DATABASE_STATEMENT_TIMEOUT_MS=0`: the server-side `statement_timeout` startup parameter is then not sent (the client-side query timeout still applies). On Neon staging (2026-11) the pooled connection accepted the default, so this was not needed.
 5. For tests against Neon, create a separate branch (e.g. `ci-test`) and use its direct URL as `TEST_DATABASE_URL`; tests create and drop their own temporary schemas but never use your main branch data.
 
 ### Deployment order (every release)
@@ -71,6 +73,6 @@ The compose file still runs the API on the JSON file store. To use PostgreSQL lo
 
 ```bash
 npm run build          # frontend -> dist/
-npm run db:migrate     # with DATABASE_URL set
-npm run api:start      # API
+npm run db:migrate     # uses DATABASE_URL_UNPOOLED (from the environment or .env)
+npm run api:start      # API (DATABASE_URL)
 ```

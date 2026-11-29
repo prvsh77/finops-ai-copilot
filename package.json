@@ -3,17 +3,20 @@
   "private": true,
   "version": "0.0.1",
   "type": "module",
+  "engines": {
+    "node": ">=22.9.0"
+  },
   "scripts": {
     "build": "node node_modules/vite/bin/vite.js build",
     "dev": "node node_modules/vite/bin/vite.js",
-    "api:dev": "node apps/api/src/server.mjs",
-    "api:start": "node apps/api/src/server.mjs",
-    "api:seed": "node apps/api/src/seed.mjs",
-    "db:migrate": "node apps/api/src/db/migrate.mjs up",
-    "db:migrate:dry-run": "node apps/api/src/db/migrate.mjs up --dry-run",
-    "db:migrate:status": "node apps/api/src/db/migrate.mjs status",
+    "api:dev": "node --env-file-if-exists=.env apps/api/src/server.mjs",
+    "api:start": "node --env-file-if-exists=.env apps/api/src/server.mjs",
+    "api:seed": "node --env-file-if-exists=.env apps/api/src/seed.mjs",
+    "db:migrate": "node --env-file-if-exists=.env apps/api/src/db/migrate.mjs up",
+    "db:migrate:dry-run": "node --env-file-if-exists=.env apps/api/src/db/migrate.mjs up --dry-run",
+    "db:migrate:status": "node --env-file-if-exists=.env apps/api/src/db/migrate.mjs status",
     "db:migrate:validate": "node apps/api/src/db/migrate.mjs validate",
-    "db:import": "node apps/api/src/db/import-json.mjs",
+    "db:import": "node --env-file-if-exists=.env apps/api/src/db/import-json.mjs",
     "test": "node --test --test-force-exit apps/api/test/*.test.mjs",
     "test:pg": "node apps/api/test/run-postgres.mjs",
     "docker:up": "docker compose up --build"
