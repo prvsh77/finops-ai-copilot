@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { config } from "./config.mjs";
 
@@ -23,6 +23,7 @@ const initialData = {
   bank_accounts: [],
   budgets: [],
   forecasts: [],
+  fraud_alerts: [],
   vendors: [],
   customers: [],
   workflows: [],
@@ -35,26 +36,51 @@ const initialData = {
   ai_conversations: [],
   ai_messages: [],
   ai_agent_runs: [],
+  treasury_transfers: [],
+  idempotency_keys: [],
 };
 
+// The in-memory data is the single source of truth for this process. The file is
+// read once and every save is serialized and written atomically (temp file + rename),
+// so concurrent requests can no longer overwrite each other's changes.
+// Single-process only: multi-instance deployments need the PostgreSQL backend.
 export class Store {
   constructor(file = config.dataFile) {
     this.file = file;
     this.data = structuredClone(initialData);
+    this.loading = null;
+    this.saving = Promise.resolve();
   }
 
-  async load() {
+  load() {
+    this.loading ??= this.#readFromDisk();
+    return this.loading;
+  }
+
+  async #readFromDisk() {
     await mkdir(dirname(this.file), { recursive: true });
+    let text;
     try {
-      this.data = { ...structuredClone(initialData), ...JSON.parse(await readFile(this.file, "utf8")) };
-    } catch {
+      text = await readFile(this.file, "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
       await this.save();
+      return;
     }
+    // A corrupt data file must fail loudly rather than be silently replaced with an empty one.
+    this.data = { ...structuredClone(initialData), ...JSON.parse(text) };
   }
 
-  async save() {
-    await mkdir(dirname(this.file), { recursive: true });
-    await writeFile(this.file, JSON.stringify(this.data, null, 2));
+  save() {
+    const snapshot = JSON.stringify(this.data, null, 2);
+    const write = async () => {
+      await mkdir(dirname(this.file), { recursive: true });
+      const tmp = `${this.file}.${process.pid}.tmp`;
+      await writeFile(tmp, snapshot);
+      await rename(tmp, this.file);
+    };
+    this.saving = this.saving.then(write, write);
+    return this.saving;
   }
 
   list(collection) {

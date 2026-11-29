@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { bankAccountRepository } from "./bankaccount.repository.mjs";
 import { notFound, validationError } from "../../errors.mjs";
 import { eventBus } from "../../core/event-bus.mjs";
+import { validateAmount } from "./money.mjs";
+import { db } from "../../db/index.mjs";
 
 class TreasuryService {
   constructor(repo = bankAccountRepository) {
@@ -14,7 +16,8 @@ class TreasuryService {
 
   async connectAccount(organizationId, data) {
     const record = {
-      id: data.id || `acc_${crypto.randomUUID()}`,
+      // Server-generated only: a client-chosen id could collide with another tenant's account.
+      id: `acc_${crypto.randomUUID()}`,
       organization_id: organizationId,
       entity_id: data.entity_id || null,
       institution_name: data.institution_name,
@@ -41,39 +44,53 @@ class TreasuryService {
   }
 
   async transfer(organizationId, sourceId, destId, amount, currency, userId) {
-    const source = await this.repo.find((a) => a.id === sourceId && a.organization_id === organizationId);
-    const dest = await this.repo.find((a) => a.id === destId && a.organization_id === organizationId);
-
-    if (!source || !dest) throw notFound("Source or destination account not found.");
-    if (source.balance_available < amount) {
-      throw validationError([{ field: "amount", code: "INSUFFICIENT_FUNDS", message: "Insufficient available balance for transfer." }]);
+    const amountError = validateAmount(amount);
+    if (amountError) throw validationError([{ field: "amount", code: "INVALID_AMOUNT", message: amountError }]);
+    if (typeof sourceId !== "string" || typeof destId !== "string") {
+      throw validationError([{ field: "source_account_id", code: "INVALID", message: "Account ids must be strings." }]);
     }
+    if (sourceId === destId) {
+      throw validationError([{ field: "destination_account_id", code: "SAME_ACCOUNT", message: "Source and destination accounts must differ." }]);
+    }
+    const minorUnits = Math.round(amount * 100);
 
-    // Deduct from source
-    await this.repo.update((a) => a.id === sourceId, (a) => {
-      a.balance_current = Number(a.balance_current) - amount;
-      a.balance_available = Number(a.balance_available) - amount;
-      a.updated_at = new Date().toISOString();
+    // Check, debit, credit and record in one database transaction. Both account rows are locked
+    // (FOR UPDATE) in a fixed id order, so concurrent transfers serialize instead of both passing
+    // the balance check, and opposite-direction transfers cannot deadlock.
+    const txRecord = await this.repo.transaction(async () => {
+      const locked = {};
+      for (const id of [sourceId, destId].sort()) {
+        locked[id] = await this.repo.find({ id, organization_id: organizationId, deleted_at: null }, { forUpdate: true });
+      }
+      const source = locked[sourceId];
+      const dest = locked[destId];
+      if (!source || !dest) throw notFound("Source or destination account not found.");
+      if (source.currency !== currency || dest.currency !== currency) {
+        throw validationError([{ field: "currency", code: "CURRENCY_MISMATCH", message: "Transfer currency must match both accounts' currency." }]);
+      }
+      // Integer minor units avoid float drift (e.g. 0.1 + 0.2). Full decimal handling arrives with PostgreSQL NUMERIC.
+      if (Math.round(Number(source.balance_available) * 100) < minorUnits) {
+        throw validationError([{ field: "amount", code: "INSUFFICIENT_FUNDS", message: "Insufficient available balance for transfer." }]);
+      }
+      const now = new Date().toISOString();
+      const move = (id, delta) => this.repo.update({ id, organization_id: organizationId }, (account) => {
+        account.balance_current = (Math.round(Number(account.balance_current) * 100) + delta) / 100;
+        account.balance_available = (Math.round(Number(account.balance_available) * 100) + delta) / 100;
+      });
+      await move(sourceId, -minorUnits);
+      await move(destId, minorUnits);
+      return db().insert("treasury_transfers", {
+        id: `trf_${crypto.randomUUID()}`,
+        organization_id: organizationId,
+        source_account_id: sourceId,
+        destination_account_id: destId,
+        amount: minorUnits / 100,
+        currency,
+        status: "settled",
+        created_by: userId,
+        created_at: now,
+      });
     });
-
-    // Add to destination
-    await this.repo.update((a) => a.id === destId, (a) => {
-      a.balance_current = Number(a.balance_current) + amount;
-      a.balance_available = Number(a.balance_available) + amount;
-      a.updated_at = new Date().toISOString();
-    });
-
-    const txRecord = {
-      id: `trf_${crypto.randomUUID()}`,
-      organization_id: organizationId,
-      source_account_id: sourceId,
-      destination_account_id: destId,
-      amount,
-      currency,
-      status: "settled",
-      created_by: userId,
-      created_at: new Date().toISOString(),
-    };
 
     eventBus.publish("treasury.transfer.completed", txRecord);
     return txRecord;

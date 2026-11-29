@@ -6,8 +6,9 @@ export class AuditRepository extends BaseRepository {
   }
 
   async listByOrganization(organizationId) {
-    return this.list((log) => log.organization_id === organizationId);
+    return this.list({ organization_id: organizationId }, { orderBy: { field: "created_at", dir: "desc" } });
   }
 }
 
 export const auditRepository = new AuditRepository();
+export default auditRepository;

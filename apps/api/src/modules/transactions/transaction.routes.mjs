@@ -1,13 +1,15 @@
 import { transactionService } from "./transaction.service.mjs";
 import { ok, noContent } from "../../http.mjs";
 import { notFound, validationError, unauthorized } from "../../errors.mjs";
-import { assertRequired } from "../../../../../packages/shared/src/contracts.mjs";
+import { assertRequired, permissions } from "../../../../../packages/shared/src/contracts.mjs";
+import { requirePermission } from "../../authz.mjs";
 
 export async function handleTransactionRoutes(req, res, method, path) {
   const isTransactionPath = path.startsWith("/transactions");
   if (!isTransactionPath) return false;
 
   if (!req.user) throw unauthorized();
+  requirePermission(req, method === "GET" ? permissions.readTransactions : permissions.writeTransactions);
 
   const url = new URL(req.url, "http://localhost");
 

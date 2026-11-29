@@ -1,13 +1,15 @@
 import { customerService } from "./customer.service.mjs";
 import { ok, noContent } from "../../http.mjs";
 import { notFound, validationError, unauthorized } from "../../errors.mjs";
-import { assertRequired } from "../../../../../packages/shared/src/contracts.mjs";
+import { assertRequired, permissions } from "../../../../../packages/shared/src/contracts.mjs";
+import { requirePermission } from "../../authz.mjs";
 
 export async function handleCustomerRoutes(req, res, method, path) {
   const isCustomerPath = path.startsWith("/customers");
   if (!isCustomerPath) return false;
 
   if (!req.user) throw unauthorized();
+  requirePermission(req, method === "GET" ? permissions.readCustomers : permissions.writeCustomers);
 
   // GET /customers
   if (method === "GET" && path === "/customers") {

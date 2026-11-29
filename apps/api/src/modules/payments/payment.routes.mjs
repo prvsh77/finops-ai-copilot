@@ -2,13 +2,18 @@ import { paymentService } from "./payment.service.mjs";
 import { treasuryService } from "./treasury.service.mjs";
 import { ok, noContent } from "../../http.mjs";
 import { notFound, validationError, unauthorized } from "../../errors.mjs";
-import { assertRequired } from "../../../../../packages/shared/src/contracts.mjs";
+import { assertRequired, permissions } from "../../../../../packages/shared/src/contracts.mjs";
+import { requirePermission } from "../../authz.mjs";
+import { withIdempotency } from "../../idempotency.mjs";
+import { assertIdStrings } from "../../core/validate.mjs";
 
 export async function handlePaymentRoutes(req, res, method, path) {
   const isPaymentPath = path.startsWith("/payments") || path.startsWith("/bank-accounts") || path.startsWith("/treasury");
   if (!isPaymentPath) return false;
 
   if (!req.user) throw unauthorized();
+  if (!path.startsWith("/payments")) requirePermission(req, method === "GET" ? permissions.readTreasury : permissions.writeTreasury);
+  else requirePermission(req, method === "GET" ? permissions.readPayments : /\/(hold|release|cancel)$/.test(path) ? permissions.approvePayments : permissions.writePayments);
 
   const url = new URL(req.url, "http://localhost");
 
@@ -35,17 +40,21 @@ export async function handlePaymentRoutes(req, res, method, path) {
   }
 
   if (method === "POST" && path === "/treasury/transfers") {
+    assertIdStrings(req.body, ["source_account_id", "destination_account_id"]);
     const details = assertRequired(req.body, ["source_account_id", "destination_account_id", "amount", "currency"]);
     if (details.length) throw validationError(details);
-    const result = await treasuryService.transfer(
-      req.user.organization_id,
-      req.body.source_account_id,
-      req.body.destination_account_id,
-      Number(req.body.amount),
-      req.body.currency,
-      req.user.id
-    );
-    ok(req, res, result, 201);
+    const { status, data } = await withIdempotency(req, "treasury.transfer", async () => ({
+      status: 201,
+      data: await treasuryService.transfer(
+        req.user.organization_id,
+        req.body.source_account_id,
+        req.body.destination_account_id,
+        Number(req.body.amount),
+        req.body.currency,
+        req.user.id
+      ),
+    }));
+    ok(req, res, data, status);
     return true;
   }
 
@@ -69,8 +78,11 @@ export async function handlePaymentRoutes(req, res, method, path) {
   if (method === "POST" && path === "/payments") {
     const details = assertRequired(req.body, ["amount", "rail", "beneficiary_name", "beneficiary_account_number"]);
     if (details.length) throw validationError(details);
-    const result = await paymentService.create(req.user.organization_id, req.body);
-    ok(req, res, result, 201);
+    const { status, data } = await withIdempotency(req, "payments.create", async () => ({
+      status: 201,
+      data: await paymentService.create(req.user.organization_id, req.body),
+    }));
+    ok(req, res, data, status);
     return true;
   }
 

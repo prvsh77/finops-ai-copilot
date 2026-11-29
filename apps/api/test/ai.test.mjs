@@ -1,16 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
+import { startServer } from "./helpers.mjs";
 
 test("AI Platform chat, memory sessions, and evaluations flow", async () => {
-  process.env.API_DATA_FILE = join(await mkdtemp(join(tmpdir(), "finops-ai-")), "data.json");
   process.env.AI_PROVIDER = "MOCK";
-  const { createAppServer } = await import("../src/server.mjs");
-  const server = await createAppServer();
-  await new Promise((resolve) => server.listen(0, resolve));
-  const base = `http://127.0.0.1:${server.address().port}/api/v1`;
+  const { server, base } = await startServer("finops-ai-");
 
   try {
     // 1. Register and login to obtain token

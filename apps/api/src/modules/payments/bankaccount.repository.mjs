@@ -6,8 +6,9 @@ export class BankAccountRepository extends BaseRepository {
   }
 
   async listByOrganization(organizationId) {
-    return this.list((acc) => acc.organization_id === organizationId && !acc.deleted_at);
+    return this.list({ organization_id: organizationId, deleted_at: null }, { orderBy: { field: "created_at", dir: "asc" } });
   }
 }
 
 export const bankAccountRepository = new BankAccountRepository();
+export default bankAccountRepository;

@@ -1,13 +1,15 @@
 import { vendorService } from "./vendor.service.mjs";
 import { ok, noContent } from "../../http.mjs";
 import { notFound, validationError, unauthorized } from "../../errors.mjs";
-import { assertRequired } from "../../../../../packages/shared/src/contracts.mjs";
+import { assertRequired, permissions } from "../../../../../packages/shared/src/contracts.mjs";
+import { requirePermission } from "../../authz.mjs";
 
 export async function handleVendorRoutes(req, res, method, path) {
   const isVendorPath = path.startsWith("/vendors");
   if (!isVendorPath) return false;
 
   if (!req.user) throw unauthorized();
+  requirePermission(req, method === "GET" ? permissions.readVendors : permissions.writeVendors);
 
   // GET /vendors
   if (method === "GET" && path === "/vendors") {

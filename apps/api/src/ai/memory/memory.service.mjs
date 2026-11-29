@@ -14,7 +14,7 @@ class MemoryService {
   }
 
   async getConversation(id, organizationId) {
-    const convo = await this.conversationRepo.find((c) => c.id === id && c.organization_id === organizationId);
+    const convo = await this.conversationRepo.find({ id, organization_id: organizationId, deleted_at: null });
     if (!convo) throw notFound("Conversation not found.");
     return convo;
   }
@@ -66,12 +66,13 @@ class MemoryService {
 
     try {
       const summaryResult = await aiGateway.generateCompletion(prompt);
+      // Unscoped: only reached via addMessage, after the route verified conversation ownership.
       await this.conversationRepo.update(
-        (c) => c.id === conversationId,
+        { id: conversationId },
         (c) => {
           c.summary = summaryResult.text;
-          c.updated_at = new Date().toISOString();
-        }
+        },
+        { unscoped: true }
       );
     } catch (e) {
       console.error("Memory compression failed:", e);

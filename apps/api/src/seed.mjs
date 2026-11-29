@@ -1,15 +1,16 @@
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
-import { audit } from "./audit.mjs";
 import { hashPassword } from "./security.mjs";
-import { store } from "./store.mjs";
+import { closeDb, db, initDb } from "./db/index.mjs";
 
 const now = () => new Date().toISOString();
 
+// Idempotent: does nothing if any organization exists. Runs in one transaction on either backend.
 export async function seedDemo() {
-  await store.load();
-  if (store.list("organizations").length) return;
-  const organization = store.insert("organizations", {
+  await initDb();
+  if ((await db().list("organizations", {}, { limit: 1 })).length) return false;
+  await db().transaction(async () => {
+  const organization = await db().insert("organizations", {
     id: "org_demo",
     name: "Tech Synapse Pro Ltd",
     slug: "tech-synapse-pro",
@@ -24,7 +25,7 @@ export async function seedDemo() {
     created_at: now(),
     updated_at: now(),
   });
-  store.insert("organization_settings", {
+  await db().insert("organization_settings", {
     id: "set_demo",
     organization_id: organization.id,
     security: { require_mfa: false, session_timeout_minutes: 60, password_min_length: 12 },
@@ -37,7 +38,7 @@ export async function seedDemo() {
     ["usr_accountant", "priya@techsynapse.example", "Priya", "Nair", "accountant"],
   ];
   for (const [id, email, first, last, role] of users) {
-    store.insert("users", {
+    await db().insert("users", {
       id,
       organization_id: organization.id,
       email,
@@ -98,7 +99,7 @@ export async function seedDemo() {
     }
   ];
   for (const n of notifications) {
-    store.insert("notifications", n);
+    await db().insert("notifications", n);
   }
 
   // Seed Vendors
@@ -110,7 +111,7 @@ export async function seedDemo() {
     { id: "vnd_5", organization_id: organization.id, vendor: "Deloitte India", category: "Audit", spend: 3760000, risk: "Low", score: 84, status: "Active" }
   ];
   for (const v of vendorsList) {
-    store.insert("vendors", v);
+    await db().insert("vendors", v);
   }
 
   // Seed Customers
@@ -122,7 +123,7 @@ export async function seedDemo() {
     { id: "cust_5", organization_id: organization.id, customer: "Aster Foods", segment: "Mid Market", arr: 14400000, health: "Good", invoices: 7, owner: "Ira Thomas" }
   ];
   for (const c of customersList) {
-    store.insert("customers", c);
+    await db().insert("customers", c);
   }
 
   // Seed Bank Accounts
@@ -133,7 +134,7 @@ export async function seedDemo() {
     { id: "acc_4", organization_id: organization.id, institution_name: "SBI Collections", account_type: "checking", account_number: "98765432104", account_number_hash: "hash_sbi", masked_number: "●●●●2104", routing_number: "SBIN0000004", currency: "INR", balance_current: 12500000, balance_available: 12500000, balance_as_of: now(), status: "active", sync_status: "connected", sync_provider: "plaid", is_connection_active: true }
   ];
   for (const a of accountsList) {
-    store.insert("bank_accounts", a);
+    await db().insert("bank_accounts", a);
   }
 
   // Seed Invoices
@@ -144,7 +145,7 @@ export async function seedDemo() {
     { id: "INV-2026-0889", organization_id: organization.id, vendor_id: "vnd_4", type: "ap", invoice_number: "INV-2026-0889", po_number: "PO-1002", invoice_date: now().split("T")[0], due_date: "2026-07-12", received_date: now().split("T")[0], amount: 196000, tax_amount: 35280, currency: "INR", base_currency_amount: 196000, status: "approved", approval_status: "approved", payment_status: "unpaid", ocr_confidence: 0.95, po_match_status: "matched", po_match_confidence: 0.97, tax_validation_status: "passed", duplicate_check_status: "clean" }
   ];
   for (const i of invoicesList) {
-    store.insert("invoices", i);
+    await db().insert("invoices", i);
   }
 
   // Seed Transactions
@@ -157,7 +158,7 @@ export async function seedDemo() {
     { id: "txn_6", organization_id: organization.id, bank_account_id: "acc_3", external_id: "ext_6", amount: -845200, currency: "INR", base_currency_amount: -845200, exchange_rate: 1, posted_date: "2026-06-24", effective_date: "2026-06-24", description: "Accenture Services consulting", reference: "TXN-92476", category_id: "cat_6", category_confidence: 0.88, vendor_id: "vnd_2", customer_id: null, invoice_id: null, reconciliation_status: "unreconciled", flag_status: "none", flag_reason: null, risk_score: 0.12, status: "posted", source: "bank_sync" }
   ];
   for (const t of transactionsList) {
-    store.insert("transactions", t);
+    await db().insert("transactions", t);
   }
 
   // Seed Payments
@@ -166,7 +167,7 @@ export async function seedDemo() {
     { id: "pay_2", organization_id: organization.id, vendor_id: "vnd_3", invoice_id: "INV-2026-0890", amount: 1240000, currency: "INR", rail: "ach", beneficiary_name: "Phantom Supplies Ltd", beneficiary_account_number: "●●●●1122", status: "held", hold_reason: "High risk score verification pending", created_at: now() }
   ];
   for (const p of paymentsList) {
-    store.insert("payments", p);
+    await db().insert("payments", p);
   }
 
   // Seed Documents for RAG
@@ -213,14 +214,29 @@ export async function seedDemo() {
     }
   ];
   for (const d of documentsList) {
-    store.insert("documents", d);
+    await db().insert("documents", d);
   }
 
-  audit({ actorId: "system", organizationId: organization.id, action: "seed.demo.created", resourceType: "organization", resourceId: organization.id });
-  await store.save();
+  await db().insert("audit_logs", {
+    id: `aud_${crypto.randomUUID()}`,
+    organization_id: organization.id,
+    actor_id: "system",
+    action: "seed.demo.created",
+    resource_type: "organization",
+    resource_id: organization.id,
+    old_values: null,
+    new_values: null,
+    ip_address: "local",
+    user_agent: "seed",
+    correlation_id: crypto.randomUUID(),
+    created_at: now(),
+  });
+  });
+  return true;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  await seedDemo();
-  console.log("Seed data installed.");
+  const seeded = await seedDemo();
+  console.log(seeded ? "Seed data installed." : "Data already present; seed skipped.");
+  await closeDb();
 }

@@ -1,6 +1,14 @@
 import { transactionRepository } from "./transaction.repository.mjs";
-import { notFound } from "../../errors.mjs";
+import { conflict, notFound, validationError } from "../../errors.mjs";
 import { eventBus } from "../../core/event-bus.mjs";
+import { pick } from "../../core/pick.mjs";
+import { op } from "../../db/query.mjs";
+
+// Only these fields may be changed through PATCH; id, organization_id, amounts and timestamps are server-owned.
+const UPDATABLE = [
+  "description", "reference", "category_id", "category_confidence", "vendor_id", "customer_id", "invoice_id",
+  "reconciliation_status", "flag_status", "flag_reason", "risk_score", "status", "effective_date",
+];
 
 class TransactionService {
   constructor(repo = transactionRepository) {
@@ -12,7 +20,7 @@ class TransactionService {
   }
 
   async getById(id, organizationId) {
-    const txn = await this.repo.find((t) => t.id === id && t.organization_id === organizationId && !t.deleted_at);
+    const txn = await this.repo.find({ id, organization_id: organizationId, deleted_at: null });
     if (!txn) throw notFound("Transaction not found.");
     return txn;
   }
@@ -55,9 +63,9 @@ class TransactionService {
 
   async update(id, organizationId, data) {
     const updated = await this.repo.update(
-      (t) => t.id === id && t.organization_id === organizationId,
+      { id, organization_id: organizationId },
       (t) => {
-        Object.assign(t, data, { updated_at: new Date().toISOString() });
+        Object.assign(t, pick(data, UPDATABLE));
       }
     );
     if (!updated) throw notFound("Transaction not found.");
@@ -66,7 +74,7 @@ class TransactionService {
   }
 
   async delete(id, organizationId) {
-    const ok = await this.repo.delete((t) => t.id === id && t.organization_id === organizationId);
+    const ok = await this.repo.delete({ id, organization_id: organizationId });
     if (!ok) throw notFound("Transaction not found.");
     eventBus.publish("transaction.deleted", { id, organizationId });
     return ok;
@@ -95,17 +103,31 @@ class TransactionService {
     return updated;
   }
 
+  // All-or-nothing: a batch containing an external id that already exists (in this organization)
+  // or appears twice in the batch is rejected without importing anything.
   async importTransactions(organizationId, list) {
-    const imported = [];
-    for (const item of list) {
-      const txn = await this.create(organizationId, {
-        ...item,
-        source: "import",
-      });
-      imported.push(txn);
+    if (!Array.isArray(list) || !list.length || list.length > 1000) {
+      throw validationError([{ field: "transactions", code: "INVALID", message: "transactions must be an array of 1-1000 items." }]);
     }
-    eventBus.publish("transaction.imported", { organizationId, count: imported.length });
-    return imported;
+    const externalIds = list.map((t) => t?.external_id).filter((id) => id !== undefined && id !== null && id !== "");
+    const repeated = externalIds.filter((id, i) => externalIds.indexOf(id) !== i);
+    if (repeated.length) {
+      throw conflict("Duplicate external_id values in the import batch.", [...new Set(repeated)].map((id) => ({ field: "external_id", code: "DUPLICATE", message: String(id) })));
+    }
+    return this.repo.transaction(async () => {
+      if (externalIds.length) {
+        const existing = await this.repo.list({ organization_id: organizationId, external_id: op.in(externalIds.map(String)) });
+        if (existing.length) {
+          throw conflict("Some transactions were already imported.", existing.map((t) => ({ field: "external_id", code: "ALREADY_IMPORTED", message: String(t.external_id) })));
+        }
+      }
+      const imported = [];
+      for (const item of list) {
+        imported.push(await this.create(organizationId, { ...item, source: "import" }));
+      }
+      eventBus.publish("transaction.imported", { organizationId, count: imported.length });
+      return imported;
+    });
   }
 }
 

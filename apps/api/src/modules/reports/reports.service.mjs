@@ -11,7 +11,7 @@ class ReportsService {
   }
 
   async getById(id, organizationId) {
-    const report = await this.repo.find((r) => r.id === id && r.organization_id === organizationId && !r.deleted_at);
+    const report = await this.repo.find({ id, organization_id: organizationId, deleted_at: null });
     if (!report) throw notFound("Report not found.");
     return report;
   }

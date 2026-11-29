@@ -1574,7 +1574,7 @@ function AiCopilotPage() {
     setAgentStatus("Thinking...");
 
     try {
-      const response = await fetch("/api/v1/ai/stream", {
+      const response = await fetch(`${API_BASE}/ai/stream`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${auth.access_token}`,
@@ -2206,11 +2206,14 @@ function ExportCenterPage() {
       exportCsv(`${resource}_export`, rowsToExport);
       return;
     }
-    const url = `/api/v1/export?resource=${resource}&format=${format}`;
+    const url = `${API_BASE}/export?resource=${encodeURIComponent(resource)}&format=${encodeURIComponent(format)}`;
     fetch(url, {
       headers: { Authorization: `Bearer ${auth.access_token}` },
     })
-      .then((res) => res.blob())
+      .then((res) => {
+        if (!res.ok) throw new Error(`Export failed with status ${res.status}`);
+        return res.blob();
+      })
       .then((blob) => {
         const fileUrl = URL.createObjectURL(blob);
         const a = document.createElement("a");

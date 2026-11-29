@@ -4,12 +4,15 @@ import { summaryService } from "./summary.service.mjs";
 import { healthService } from "./health.service.mjs";
 import { ok } from "../../http.mjs";
 import { unauthorized } from "../../errors.mjs";
+import { requirePermission } from "../../authz.mjs";
+import { permissions } from "../../../../../packages/shared/src/contracts.mjs";
 
 export async function handleIntelligenceRoutes(req, res, method, path) {
   const isIntelligencePath = path.startsWith("/intelligence");
   if (!isIntelligencePath) return false;
 
   if (!req.user) throw unauthorized();
+  requirePermission(req, method === "GET" ? permissions.readIntelligence : permissions.writeIntelligence);
 
   // GET /intelligence/fraud-alerts
   if (method === "GET" && path === "/intelligence/fraud-alerts") {

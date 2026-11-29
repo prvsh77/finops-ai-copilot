@@ -18,6 +18,8 @@ class AuditService {
       new_values: newValues,
       ip_address: req?.socket?.remoteAddress || "system",
       user_agent: req?.headers?.["user-agent"] || "system",
+      // Ties the entry to the request (X-Correlation-Id / request id); background actions get their own id.
+      correlation_id: req?.correlationId ?? req?.requestId ?? crypto.randomUUID(),
       created_at: new Date().toISOString(),
     };
     await this.repo.insert(record);

@@ -6,7 +6,7 @@ export class FraudAlertRepository extends BaseRepository {
   }
 
   async listByOrg(organizationId) {
-    return this.list((f) => f.organization_id === organizationId);
+    return this.list({ organization_id: organizationId }, { orderBy: { field: "created_at", dir: "desc" } });
   }
 }
 
@@ -16,7 +16,7 @@ export class ForecastRepository extends BaseRepository {
   }
 
   async listByOrg(organizationId) {
-    return this.list((f) => f.organization_id === organizationId);
+    return this.list({ organization_id: organizationId });
   }
 }
 

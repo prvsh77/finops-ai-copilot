@@ -8,7 +8,8 @@ class ApiKeyService {
   }
 
   async list(organizationId) {
-    return this.repo.listByOrganization(organizationId);
+    const keys = await this.repo.listByOrganization(organizationId);
+    return keys.map(({ key_hash, ...rest }) => rest);
   }
 
   async create(organizationId, name, scopes, userId, req) {
@@ -42,7 +43,7 @@ class ApiKeyService {
 
   async delete(id, organizationId, userId, req) {
     const updated = await this.repo.update(
-      (key) => key.id === id && key.organization_id === organizationId,
+      { id, organization_id: organizationId },
       (key) => { key.status = "revoked"; }
     );
     if (updated) {

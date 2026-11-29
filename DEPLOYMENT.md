@@ -1,44 +1,76 @@
 # Production Deployment Guide
 
-FinOps AI Copilot is built to be deployed as a containerized stack using Docker or standard container service runtimes.
+The frontend is a static Vite build (Vercel). The API is a Node.js service (Render) backed by **PostgreSQL**.
+Database operations — migrations, rollback, the JSON import, backups — are in [database/README.md](database/README.md).
 
 ---
 
-## 🐋 Docker Compose Deployment
-To build and execute the backend gateway and static assets server in production mode:
+## Environment variables (API)
 
-```bash
-# Build and run containers in background mode
-docker-compose up -d --build
-```
+| Variable | Required | Notes |
+|---|---|---|
+| `NODE_ENV` | yes | `production` |
+| `JWT_SECRET` | yes | ≥ 32 random characters. The API refuses to start without it in production. |
+| `DATABASE_URL` | yes | Pooled connection string used by the running API. |
+| `DATABASE_URL_UNPOOLED` | recommended | Direct connection for migrations/import. Defaults to `DATABASE_URL`. Needed if `DATABASE_URL` points at a transaction-mode pooler. |
+| `DATABASE_SSL_MODE` | no | `require` (default in production: TLS with certificate verification), `no-verify` (TLS without CA check — only if your provider's certificate cannot be verified), `disable` (refused in production). `sslmode` inside the URL is ignored. |
+| `DATABASE_CA_CERT` | no | PEM text or file path for a private CA. |
+| `DATABASE_POOL_MAX` | no | Default 10. Keep `instances × pool max` below the database's connection limit. |
+| `DATABASE_CONNECT_TIMEOUT_MS` / `DATABASE_STATEMENT_TIMEOUT_MS` / `DATABASE_IDLE_TIMEOUT_MS` | no | Defaults 5000 / 15000 / 30000. `DATABASE_STATEMENT_TIMEOUT_MS=0` stops sending the server-side timeout as a startup parameter (for poolers that reject it). |
+| `CORS_ORIGIN` | yes | The exact frontend origin, e.g. `https://<your-app>.vercel.app`. |
+| `DATA_BACKEND` | no | Leave unset when `DATABASE_URL` is set. Set `json` only to deliberately run the single-instance file store; production refuses to start on the file store otherwise. |
 
-The stack exposes:
-* **Static Asset Server**: Port `80` (mapped to Nginx or static file serving)
-* **REST API Gateway**: Port `8080` (routed via container network proxies)
+Frontend (Vercel): `VITE_API_BASE_URL=https://<your-api>.onrender.com/api/v1`.
 
 ---
 
-## 📦 Manual Production Build
+## Connecting PostgreSQL to the existing Render service
 
-### 1. Build Frontend Static Assets
-Vite compiles and minifies JS and CSS bundles under the `dist/` directory:
+1. **Create the database.** Render dashboard → New → PostgreSQL (same region as the API). Note the *Internal* and *External* connection strings. (Any managed PostgreSQL ≥ 14 works, e.g. Neon; use its pooled URL for `DATABASE_URL` and direct URL for `DATABASE_URL_UNPOOLED`.)
+2. **Take stock of the current data.** The current Render service runs on the file store. Render's filesystem is ephemeral, so whatever is on the running instance is lost on the next deploy anyway; export it first if you need it (see *Importing existing JSON data* in [database/README.md](database/README.md)).
+3. **Set environment variables** on the API service (table above). For a Render database in the same region use the *Internal* URL; check the TLS mode with your provider (`require` is the safe default; use `no-verify` only if certificate verification fails and you accept that risk).
+4. **Run migrations before the new code serves traffic.** Either:
+   - Render *Pre-Deploy Command*: `npm run db:migrate` (recommended), or
+   - Start command: `npm run db:migrate && npm run api:start` (safe with several instances: the runner takes a PostgreSQL advisory lock).
+5. **Optional demo data:** `npm run api:seed` (idempotent — does nothing if any organization exists).
+6. **Health checks.** Set Render's health check path to `/api/v1/ready`. It returns 503 until the database is reachable and every migration is applied. `/api/v1/health` is liveness only (no dependencies).
+7. **Deploy** and verify: `GET /api/v1/ready` → `{"status":"ready","database":{"ok":true,...},"migrations":{"pending":0}}`, then log in.
+
+### Using Neon
+
+1. Create a project at console.neon.tech (choose the region closest to the Render service). It creates a `neondb` database and an owner role.
+2. In the project dashboard open **Connect** and copy two connection strings:
+   - with **Connection pooling ON** (host contains `-pooler`) → `DATABASE_URL`
+   - with **Connection pooling OFF** (direct host) → `DATABASE_URL_UNPOOLED` (migrations need a direct connection for the advisory lock)
+3. Keep `DATABASE_SSL_MODE` unset (production default `require`): Neon's certificates verify against the public CA store.
+4. If the API cannot connect through the pooled URL with an error about an *unsupported startup parameter*, set `DATABASE_STATEMENT_TIMEOUT_MS=0`: the server-side `statement_timeout` startup parameter is then not sent (the client-side query timeout still applies). Not yet verified against Neon.
+5. For tests against Neon, create a separate branch (e.g. `ci-test`) and use its direct URL as `TEST_DATABASE_URL`; tests create and drop their own temporary schemas but never use your main branch data.
+
+### Deployment order (every release)
+1. Back up (managed snapshot) if the release contains migrations.
+2. Apply migrations (`npm run db:migrate`) — migrations are additive/backward-compatible with the previous release.
+3. Deploy the API.
+4. Deploy the frontend.
+
+### What happens on failure
+- Database unreachable or schema missing at startup → the process exits with a redacted error (no fallback to the file store).
+- Database lost while running → affected requests return `503 DATABASE_UNAVAILABLE`; `/ready` returns 503 so the platform can stop routing traffic; the pool reconnects automatically when the database returns.
+- SIGTERM → the server stops accepting connections, finishes in-flight requests and closes the pool (10 s limit).
+
+---
+
+## Docker Compose (local)
 
 ```bash
-# Production Vite build
-npm run build
+docker compose up -d --build
 ```
 
-These files can be deployed to AWS S3, Cloudflare Pages, Netlify, or Nginx static roots.
+The compose file still runs the API on the JSON file store. To use PostgreSQL locally, set `DATABASE_URL` for the `api` service and run `npm run db:migrate` (not yet wired into compose — see PROJECT_STATUS.md).
 
-### 2. Run API Server in Production Mode
-Ensure your production env features:
-* `NODE_ENV=production`
-* `PORT=8080`
-* `API_DATA_FILE=/var/lib/finops/data.json` (Ensure file-system write permissions are set)
-
-Start the server using PM2 or supervisor:
+## Manual build
 
 ```bash
-# Start backend server
-node apps/api/src/server.mjs
+npm run build          # frontend -> dist/
+npm run db:migrate     # with DATABASE_URL set
+npm run api:start      # API
 ```

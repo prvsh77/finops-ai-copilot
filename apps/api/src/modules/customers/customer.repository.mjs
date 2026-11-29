@@ -6,8 +6,9 @@ export class CustomerRepository extends BaseRepository {
   }
 
   async listByOrganization(organizationId) {
-    return this.list((c) => c.organization_id === organizationId && !c.deleted_at);
+    return this.list({ organization_id: organizationId, deleted_at: null });
   }
 }
 
 export const customerRepository = new CustomerRepository();
+export default customerRepository;

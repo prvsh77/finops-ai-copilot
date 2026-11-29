@@ -31,13 +31,13 @@ class SearchService {
 
     // 1. Gather all collections
     const [txns, invoices, payments, vendors, customers, reports, alerts] = await Promise.all([
-      this.txnRepo.list((t) => t.organization_id === organizationId && !t.deleted_at),
-      this.invRepo.list((i) => i.organization_id === organizationId && !i.deleted_at),
-      this.payRepo.list((p) => p.organization_id === organizationId && !p.deleted_at),
-      this.vndRepo.list((v) => v.organization_id === organizationId && !v.deleted_at),
-      this.custRepo.list((c) => c.organization_id === organizationId && !c.deleted_at),
-      this.repRepo.list((r) => r.organization_id === organizationId && !r.deleted_at),
-      this.fraudRepo.list((a) => a.organization_id === organizationId && !a.deleted_at),
+      this.txnRepo.list({ organization_id: organizationId, deleted_at: null }),
+      this.invRepo.list({ organization_id: organizationId, deleted_at: null }),
+      this.payRepo.list({ organization_id: organizationId, deleted_at: null }),
+      this.vndRepo.list({ organization_id: organizationId, deleted_at: null }),
+      this.custRepo.list({ organization_id: organizationId, deleted_at: null }),
+      this.repRepo.list({ organization_id: organizationId, deleted_at: null }),
+      this.fraudRepo.list({ organization_id: organizationId, deleted_at: null }),
     ]);
 
     const results = [];

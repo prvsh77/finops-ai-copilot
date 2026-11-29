@@ -12,7 +12,7 @@ class NotificationService {
 
   async markAsRead(id, userId, organizationId) {
     const updated = await this.repo.update(
-      (notif) => notif.id === id && notif.user_id === userId && notif.organization_id === organizationId,
+      { id, user_id: userId, organization_id: organizationId },
       (notif) => { notif.status = "Read"; }
     );
     return updated;

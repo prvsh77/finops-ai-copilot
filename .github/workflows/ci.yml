@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main, m1-m2-postgres]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  api-tests:
+    name: API tests (JSON store + PGlite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:migrate:validate
+      # HTTP suites on the JSON store; PostgreSQL-specific suites on in-process PGlite.
+      - run: pnpm test
+      # The same HTTP suites on PostgreSQL (PGlite).
+      - run: pnpm test:pg
+
+  api-postgres:
+    name: API tests (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # Throwaway credentials for the CI service container only.
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: finops_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/finops_test
+      # Fails the run if the suites were not actually executed against PostgreSQL 16.
+      EXPECT_PG_MAJOR: "16"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Real server: true concurrency, row locks (FOR UPDATE) and unique-index races are exercised here.
+      - run: pnpm test:pg
+      - run: pnpm test
+      - name: Migration CLI is idempotent on a real server
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/finops_test
+          DATABASE_SSL_MODE: disable
+        run: |
+          pnpm db:migrate
+          pnpm db:migrate
+          pnpm db:migrate:status
+
+  web-build:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Dependency audit (report only until existing advisories are triaged)
+        run: pnpm audit --prod --audit-level high || true

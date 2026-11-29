@@ -1,6 +1,10 @@
 import { vendorRepository } from "./vendor.repository.mjs";
 import { notFound } from "../../errors.mjs";
 import { eventBus } from "../../core/event-bus.mjs";
+import { pick } from "../../core/pick.mjs";
+
+// Only these fields may be changed through PATCH; id, organization_id and timestamps are server-owned.
+const UPDATABLE = ["vendor", "category", "spend", "risk", "score", "status"];
 
 class VendorService {
   constructor(repo = vendorRepository) {
@@ -12,14 +16,14 @@ class VendorService {
   }
 
   async getById(id, organizationId) {
-    const v = await this.repo.find((vendor) => vendor.id === id && vendor.organization_id === organizationId && !vendor.deleted_at);
+    const v = await this.repo.find({ id, organization_id: organizationId, deleted_at: null });
     if (!v) throw notFound("Vendor not found.");
     return v;
   }
 
   async create(organizationId, data) {
     const record = {
-      id: data.id || `vnd_${crypto.randomUUID()}`,
+      id: `vnd_${crypto.randomUUID()}`,
       organization_id: organizationId,
       vendor: data.vendor,
       category: data.category,
@@ -37,9 +41,9 @@ class VendorService {
 
   async update(id, organizationId, data) {
     const updated = await this.repo.update(
-      (v) => v.id === id && v.organization_id === organizationId,
+      { id, organization_id: organizationId },
       (v) => {
-        Object.assign(v, data, { updated_at: new Date().toISOString() });
+        Object.assign(v, pick(data, UPDATABLE));
       }
     );
     if (!updated) throw notFound("Vendor not found.");
@@ -48,7 +52,7 @@ class VendorService {
   }
 
   async delete(id, organizationId) {
-    const ok = await this.repo.delete((v) => v.id === id && v.organization_id === organizationId);
+    const ok = await this.repo.delete({ id, organization_id: organizationId });
     if (!ok) throw notFound("Vendor not found.");
     eventBus.publish("vendor.deleted", { id, organizationId });
     return ok;

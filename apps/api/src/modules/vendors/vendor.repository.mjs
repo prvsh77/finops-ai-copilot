@@ -6,8 +6,9 @@ export class VendorRepository extends BaseRepository {
   }
 
   async listByOrganization(organizationId) {
-    return this.list((v) => v.organization_id === organizationId && !v.deleted_at);
+    return this.list({ organization_id: organizationId, deleted_at: null });
   }
 }
 
 export const vendorRepository = new VendorRepository();
+export default vendorRepository;

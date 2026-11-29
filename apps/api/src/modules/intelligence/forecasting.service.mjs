@@ -6,7 +6,7 @@ class ForecastingService {
   }
 
   async getForecasts(organizationId) {
-    const txns = await this.txnRepo.list((t) => t.organization_id === organizationId && !t.deleted_at);
+    const txns = await this.txnRepo.list({ organization_id: organizationId, deleted_at: null });
 
     // Calculate baseline stats
     let totalRevenue = 0;

@@ -1,6 +1,19 @@
 import { paymentRepository } from "./payment.repository.mjs";
-import { notFound } from "../../errors.mjs";
+import { ApiError, notFound, validationError } from "../../errors.mjs";
 import { eventBus } from "../../core/event-bus.mjs";
+import { isCurrencyCode, validateAmount } from "./money.mjs";
+
+// Allowed status transitions. Anything not listed (e.g. cancelled -> released) is rejected.
+const TRANSITIONS = {
+  pending: ["held", "released", "cancelled"],
+  held: ["released", "cancelled"],
+  released: [],
+  cancelled: [],
+};
+
+function invalidTransition(from, to) {
+  return new ApiError(409, "INVALID_STATE_TRANSITION", `Payment cannot move from '${from}' to '${to}'.`);
+}
 
 class PaymentService {
   constructor(repo = paymentRepository) {
@@ -12,12 +25,21 @@ class PaymentService {
   }
 
   async getById(id, organizationId) {
-    const pay = await this.repo.find((p) => p.id === id && p.organization_id === organizationId && !p.deleted_at);
+    const pay = await this.repo.find({ id, organization_id: organizationId, deleted_at: null });
     if (!pay) throw notFound("Payment not found.");
     return pay;
   }
 
   async create(organizationId, data) {
+    const amount = Number(data.amount);
+    const details = [];
+    const amountError = validateAmount(amount);
+    if (amountError) details.push({ field: "amount", code: "INVALID_AMOUNT", message: amountError });
+    if (data.currency !== undefined && !isCurrencyCode(data.currency)) {
+      details.push({ field: "currency", code: "INVALID_CURRENCY", message: "currency must be a 3-letter ISO 4217 code." });
+    }
+    if (details.length) throw validationError(details);
+
     const record = {
       id: `pay_${crypto.randomUUID()}`,
       organization_id: organizationId,
@@ -25,9 +47,9 @@ class PaymentService {
       batch_id: data.batch_id || null,
       vendor_id: data.vendor_id || null,
       invoice_id: data.invoice_id || null,
-      amount: Number(data.amount),
+      amount,
       currency: data.currency || "INR",
-      base_currency_amount: Number(data.base_currency_amount ?? data.amount),
+      base_currency_amount: Number(data.base_currency_amount ?? amount),
       exchange_rate: Number(data.exchange_rate ?? 1),
       rail: data.rail || "ach",
       beneficiary_name: data.beneficiary_name,
@@ -36,7 +58,8 @@ class PaymentService {
       beneficiary_bank_name: data.beneficiary_bank_name || null,
       remittance_advice: data.remittance_advice || null,
       memo: data.memo || null,
-      status: data.status || "pending",
+      // Status is server-controlled; clients move payments only through the transition endpoints.
+      status: "pending",
       dual_control_status: "not_required",
       hold_reason: null,
       hold_released_by: null,
@@ -57,45 +80,44 @@ class PaymentService {
     return inserted;
   }
 
-  async hold(id, organizationId, reason, userId) {
+  // Applies `apply` only if the transition is allowed; the check runs inside the
+  // synchronous updater so two concurrent requests cannot both transition the payment.
+  async transition(id, organizationId, to, apply) {
     const updated = await this.repo.update(
-      (p) => p.id === id && p.organization_id === organizationId,
+      { id, organization_id: organizationId, deleted_at: null },
       (p) => {
-        p.status = "held";
-        p.hold_reason = reason;
-        p.updated_at = new Date().toISOString();
+        if (!(TRANSITIONS[p.status] ?? []).includes(to)) throw invalidTransition(p.status, to);
+        p.status = to;
+        apply(p);
       }
     );
     if (!updated) throw notFound("Payment not found.");
+    return updated;
+  }
+
+  async hold(id, organizationId, reason, userId) {
+    const updated = await this.transition(id, organizationId, "held", (p) => {
+      p.hold_reason = reason;
+    });
     eventBus.publish("payment.held", { id, organizationId, held_by: userId, reason });
     return updated;
   }
 
   async release(id, organizationId, userId) {
-    const updated = await this.repo.update(
-      (p) => p.id === id && p.organization_id === organizationId,
-      (p) => {
-        p.status = "released";
+    const updated = await this.transition(id, organizationId, "released", (p) => {
+      const now = new Date().toISOString();
+      if (p.hold_reason) {
         p.hold_released_by = userId;
-        p.hold_released_at = new Date().toISOString();
-        p.released_at = new Date().toISOString();
-        p.updated_at = new Date().toISOString();
+        p.hold_released_at = now;
       }
-    );
-    if (!updated) throw notFound("Payment not found.");
+      p.released_at = now;
+    });
     eventBus.publish("payment.released", { id, organizationId, released_by: userId });
     return updated;
   }
 
   async cancel(id, organizationId, userId) {
-    const updated = await this.repo.update(
-      (p) => p.id === id && p.organization_id === organizationId,
-      (p) => {
-        p.status = "cancelled";
-        p.updated_at = new Date().toISOString();
-      }
-    );
-    if (!updated) throw notFound("Payment not found.");
+    const updated = await this.transition(id, organizationId, "cancelled", () => {});
     eventBus.publish("payment.cancelled", { id, organizationId, cancelled_by: userId });
     return updated;
   }

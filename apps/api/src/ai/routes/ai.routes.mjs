@@ -3,15 +3,18 @@ import { memoryService } from "../memory/memory.service.mjs";
 import { ragService } from "../rag/rag.service.mjs";
 import { aiGateway } from "../gateway/ai-gateway.mjs";
 import { agentRegistry } from "../agents/agent-registry.mjs";
-import { ok, noContent } from "../../http.mjs";
+import { ok, noContent, corsHeaders } from "../../http.mjs";
 import { unauthorized, validationError } from "../../errors.mjs";
-import { assertRequired } from "../../../../../packages/shared/src/contracts.mjs";
+import { assertRequired, permissions } from "../../../../../packages/shared/src/contracts.mjs";
+import { requirePermission } from "../../authz.mjs";
+import { assertIdStrings } from "../../core/validate.mjs";
 
 export async function handleAiRoutes(req, res, method, path) {
   const isAiPath = path.startsWith("/ai");
   if (!isAiPath) return false;
 
   if (!req.user) throw unauthorized();
+  requirePermission(req, permissions.useAi);
 
   const url = new URL(req.url, "http://localhost");
 
@@ -45,6 +48,7 @@ export async function handleAiRoutes(req, res, method, path) {
   if (method === "GET" && path === "/ai/history") {
     const convoId = url.searchParams.get("conversation_id");
     if (!convoId) throw validationError([{ field: "conversation_id", message: "Required parameter missing." }]);
+    await memoryService.getConversation(convoId, req.user.organization_id); // 404s for other tenants
     const msgs = await memoryService.getMessages(convoId);
     ok(req, res, msgs);
     return true;
@@ -74,8 +78,14 @@ export async function handleAiRoutes(req, res, method, path) {
     const details = assertRequired(req.body, ["query"]);
     if (details.length) throw validationError(details);
 
+    if (typeof req.body.query !== "string" || req.body.query.length > 4000) {
+      throw validationError([{ field: "query", code: "INVALID", message: "query must be a string of at most 4000 characters." }]);
+    }
+    assertIdStrings(req.body, ["conversation_id"], { optional: true });
     let convoId = req.body.conversation_id;
-    if (!convoId) {
+    if (convoId) {
+      await memoryService.getConversation(convoId, req.user.organization_id); // 404s for other tenants
+    } else {
       const convo = await memoryService.createConversation(req.user.organization_id, req.user.id, `Chat: ${req.body.query.slice(0, 30)}`);
       convoId = convo.id;
     }
@@ -87,6 +97,7 @@ export async function handleAiRoutes(req, res, method, path) {
 
     if (isStreaming) {
       res.writeHead(200, {
+        ...corsHeaders(),
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
         "Connection": "keep-alive",

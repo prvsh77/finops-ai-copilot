@@ -34,3 +34,6 @@ temp/
 
 # Cache
 .cache/
+# Local API data (contains password hashes, tokens and personal data)
+apps/api/storage/*.json
+apps/api/storage/*.tmp

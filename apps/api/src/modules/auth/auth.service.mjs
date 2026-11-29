@@ -5,7 +5,9 @@ import { auditService } from "../admin/audit.service.mjs";
 import { config } from "../../config.mjs";
 import { conflict, unauthorized, forbidden } from "../../errors.mjs";
 import { hashPassword, verifyPassword, createAccessPair, createToken, hashSecret, verifyToken, secureToken } from "../../security.mjs";
-import { roles } from "../../../../../packages/shared/src/contracts.mjs";
+import { generateTotpSecret, verifyTotp } from "../../totp.mjs";
+import { publicUser } from "../../authz.mjs";
+import { normalizeEmail, roles } from "../../../../../packages/shared/src/contracts.mjs";
 
 class AuthService {
   constructor(repo = sessionRepository) {
@@ -13,13 +15,17 @@ class AuthService {
   }
 
   async register(body, req) {
-    const existing = await userService.getByEmail(body.email);
+    const email = normalizeEmail(body.email);
+    const existing = await userService.getByEmail(email);
     if (existing) throw conflict("A user with this email already exists.");
 
+    // Organization, settings, owner and session are created atomically: a failure part-way
+    // (e.g. a concurrent registration with the same email) leaves nothing behind.
+    return this.repo.transaction(async () => {
     const org = await organizationService.create({
       id: `org_${crypto.randomUUID()}`,
       name: body.company_name,
-      slug: body.company_name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, ""),
+      slug: await organizationService.uniqueSlug(body.company_name),
       status: "active",
       plan: "growth",
       base_currency: body.base_currency ?? "INR",
@@ -35,7 +41,7 @@ class AuthService {
     const user = await userService.create({
       id: `usr_${crypto.randomUUID()}`,
       organization_id: org.id,
-      email: body.email,
+      email,
       password_hash: hashPassword(body.password),
       first_name: body.first_name,
       last_name: body.last_name,
@@ -61,7 +67,8 @@ class AuthService {
       newValues: { email: user.email },
     });
 
-    return { user: { ...user, name: `${user.first_name} ${user.last_name}` }, organization: org, ...tokens };
+    return { user: { ...publicUser(user), name: `${user.first_name} ${user.last_name}` }, organization: org, ...tokens };
+    });
   }
 
   async login(body, req) {
@@ -100,14 +107,22 @@ class AuthService {
       resourceType: "user",
       resourceId: user.id,
     });
-    return { ...tokens, token_type: "Bearer", expires_in: config.accessTokenSeconds, refresh_expires_in: config.refreshTokenSeconds, user: { ...user, name: `${user.first_name} ${user.last_name}` } };
+    return { ...tokens, token_type: "Bearer", expires_in: config.accessTokenSeconds, refresh_expires_in: config.refreshTokenSeconds, user: { ...publicUser(user), name: `${user.first_name} ${user.last_name}` } };
   }
 
   async mfaVerify(body, req) {
     const payload = verifyToken(body.mfa_token);
     if (!payload || payload.token_type !== "mfa") throw unauthorized("Invalid MFA token.");
-    const user = await userService.getById(payload.sub);
-    if (!user || body.code !== "123456") throw unauthorized("Invalid MFA code.");
+    const user = await userService.getActiveById(payload.sub);
+    if (!user || !user.mfa_enabled) throw unauthorized("Invalid MFA code.");
+    if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+      throw unauthorized("Account temporarily locked.");
+    }
+    const counter = verifyTotp(user.mfa_secret, body.code);
+    if (counter === null || !(await userService.consumeMfaCounter(user.id, counter))) {
+      await userService.incrementFailedLogins(user);
+      throw unauthorized("Invalid MFA code.");
+    }
 
     const tokens = await this.issueSession(req, user);
     await auditService.log({
@@ -118,17 +133,24 @@ class AuthService {
       resourceType: "user",
       resourceId: user.id,
     });
-    return { ...tokens, user: { ...user, name: `${user.first_name} ${user.last_name}` } };
+    return { ...tokens, user: { ...publicUser(user), name: `${user.first_name} ${user.last_name}` } };
   }
 
   async mfaSetup(user, req) {
-    const secret = secureToken("mfa").slice(0, 24);
+    const current = await userService.getById(user.id);
+    // Re-running setup on an enrolled account would silently replace the secret and lock the owner out.
+    if (current?.mfa_enabled) throw conflict("MFA is already enabled for this account.");
+    const secret = generateTotpSecret();
     await userService.update(user.id, (u) => { u.mfa_secret = secret; }, req, user.id);
-    return { secret, otpauth_url: `otpauth://totp/FinOps:${user.email}?secret=${secret}&issuer=FinOps%20AI%20Copilot` };
+    const label = encodeURIComponent(`FinOps AI Copilot:${user.email}`);
+    return { secret, otpauth_url: `otpauth://totp/${label}?secret=${secret}&issuer=FinOps%20AI%20Copilot&algorithm=SHA1&digits=6&period=30` };
   }
 
   async mfaConfirm(user, code, req) {
-    if (code !== "123456") throw unauthorized("Invalid MFA code.");
+    const current = await userService.getById(user.id);
+    if (!current?.mfa_secret) throw conflict("Start MFA setup before confirming.");
+    const counter = verifyTotp(current.mfa_secret, code);
+    if (counter === null || !(await userService.consumeMfaCounter(user.id, counter))) throw unauthorized("Invalid MFA code.");
     const updated = await userService.update(user.id, (u) => { u.mfa_enabled = true; }, req, user.id);
     await auditService.log({
       req,
@@ -138,22 +160,27 @@ class AuthService {
       resourceType: "user",
       resourceId: user.id,
     });
-    return updated;
+    return publicUser(updated);
   }
 
   async refresh(refreshToken, req) {
     const payload = verifyToken(refreshToken);
     if (!payload || payload.token_type !== "refresh") throw unauthorized("Invalid refresh token.");
-    const stored = await this.repo.findRefreshToken(hashSecret(refreshToken));
-    if (!stored) throw unauthorized("Refresh token has been revoked.");
-
-    // Revoke old refresh token
-    await this.repo.revokeRefreshToken(hashSecret(refreshToken));
+    const { status, row: stored } = await this.repo.consumeRefreshToken(hashSecret(refreshToken));
+    if (status === "missing") throw unauthorized("Invalid refresh token.");
+    if (status === "reused") {
+      // A rotated-out token being presented again means it was stolen or replayed:
+      // kill the whole session so neither party can keep using it.
+      await this.repo.revokeSessions({ sessionId: stored.session_id });
+      throw unauthorized("Refresh token has been revoked.");
+    }
+    const session = await this.repo.findLiveById(stored.session_id);
+    if (!session) throw unauthorized("Session has been revoked.");
 
     const user = await userService.getActiveById(payload.sub);
     if (!user) throw unauthorized();
 
-    const pair = await this.issueSession(req, user);
+    const pair = await this.issueSession(req, user, session.id);
     await auditService.log({
       req,
       actorId: user.id,
@@ -193,13 +220,17 @@ class AuthService {
   }
 
   async resetPassword(token, password) {
-    const row = await this.repo.findResetToken(hashSecret(token));
-    if (!row || new Date(row.expires_at).getTime() < Date.now()) {
-      throw unauthorized("Reset token is invalid or expired.");
-    }
+    const row = await this.repo.consumeResetToken(hashSecret(token));
+    if (!row) throw unauthorized("Reset token is invalid or expired.");
     const user = await userService.getById(row.user_id);
-    await userService.update(user.id, (u) => { u.password_hash = hashPassword(password); }, null, user.id);
-    await this.repo.useResetToken(hashSecret(token));
+    if (!user) throw unauthorized("Reset token is invalid or expired.");
+    await userService.update(user.id, (u) => {
+      u.password_hash = hashPassword(password);
+      u.failed_login_attempts = 0;
+      u.locked_until = null;
+    }, null, user.id);
+    // Anyone holding an old session (possibly the reason for the reset) is signed out.
+    await this.repo.revokeSessions({ userId: user.id });
     await auditService.log({
       req: null,
       actorId: user.id,
@@ -210,13 +241,8 @@ class AuthService {
     });
   }
 
-  async logout(accessToken, user, req) {
-    const payload = verifyToken(accessToken);
-    if (payload?.jti) {
-      await this.repo.update((session) => session.access_jti === payload.jti, (session) => {
-        session.revoked_at = new Date().toISOString();
-      });
-    }
+  async logout(user, req) {
+    if (user.session_id) await this.repo.revokeSessions({ sessionId: user.session_id });
     await auditService.log({
       req,
       actorId: user.id,
@@ -227,25 +253,42 @@ class AuthService {
     });
   }
 
-  async listSessions(userId) {
-    return this.repo.listActiveByUser(userId);
+  async listSessions(userId, organizationId) {
+    return this.repo.listActiveByUser(userId, organizationId);
   }
 
   async revokeSession(sessionId, userId) {
-    return this.repo.update((session) => session.id === sessionId && session.user_id === userId, (session) => {
-      session.revoked_at = new Date().toISOString();
-    });
+    const session = await this.repo.findForUser(sessionId, userId);
+    if (!session) return null;
+    await this.repo.revokeSessions({ sessionId });
+    return session;
   }
 
-  // Session issuance helper
-  async issueSession(req, user) {
+  // Issues a token pair. With `existingSessionId` (refresh), the session keeps its id and
+  // only its access-token jti rotates, which invalidates the previous access token.
+  async issueSession(req, user, existingSessionId = null) {
     const permissionList = roles[user.role] ?? [];
     const pair = createAccessPair(user, permissionList);
+    const accessJti = verifyToken(pair.access_token).jti;
+    if (existingSessionId) {
+      const session = await this.repo.rotateAccessJti(existingSessionId, accessJti);
+      await this.repo.createRefreshToken({
+        id: `rt_${crypto.randomUUID()}`,
+        organization_id: user.organization_id,
+        user_id: user.id,
+        session_id: session.id,
+        token_hash: hashSecret(pair.refresh_token),
+        expires_at: session.expires_at,
+        revoked_at: null,
+        created_at: new Date().toISOString(),
+      });
+      return pair;
+    }
     const session = await this.repo.insert({
       id: `ses_${crypto.randomUUID()}`,
       organization_id: user.organization_id,
       user_id: user.id,
-      access_jti: verifyToken(pair.access_token).jti,
+      access_jti: accessJti,
       ip_address: req?.socket?.remoteAddress || "system",
       user_agent: req?.headers?.["user-agent"] || "system",
       expires_at: new Date(Date.now() + config.refreshTokenSeconds * 1000).toISOString(),

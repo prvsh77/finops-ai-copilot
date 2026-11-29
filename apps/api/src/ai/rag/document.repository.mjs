@@ -6,8 +6,9 @@ export class DocumentRepository extends BaseRepository {
   }
 
   async listByOrg(organizationId) {
-    return this.list((d) => d.organization_id === organizationId && !d.deleted_at);
+    return this.list({ organization_id: organizationId, deleted_at: null });
   }
 }
 
 export const documentRepository = new DocumentRepository();
+export default documentRepository;

@@ -1,4 +1,5 @@
 import { invoiceRepository } from "./invoice.repository.mjs";
+import { vendorRepository } from "../vendors/vendor.repository.mjs";
 import { notFound } from "../../errors.mjs";
 import { eventBus } from "../../core/event-bus.mjs";
 
@@ -12,12 +13,16 @@ class InvoiceService {
   }
 
   async getById(id, organizationId) {
-    const inv = await this.repo.find((i) => i.id === id && i.organization_id === organizationId && !i.deleted_at);
+    const inv = await this.repo.find({ id, organization_id: organizationId, deleted_at: null });
     if (!inv) throw notFound("Invoice not found.");
     return inv;
   }
 
   async uploadAndProcess(organizationId, body) {
+    // A referenced vendor must belong to the caller's organization.
+    if (body.vendor_id && !(await vendorRepository.find({ id: body.vendor_id, organization_id: organizationId, deleted_at: null }))) {
+      throw notFound("Vendor not found.");
+    }
     const ocrFields = this.simulateOcr(body.file_name, body.amount);
     const poMatch = this.evaluatePoMatch(ocrFields.po_number);
 
@@ -25,7 +30,7 @@ class InvoiceService {
       id: `inv_${crypto.randomUUID()}`,
       organization_id: organizationId,
       entity_id: body.entity_id || null,
-      vendor_id: body.vendor_id || "vnd_1",
+      vendor_id: body.vendor_id || null,
       customer_id: null,
       type: "ap",
       invoice_number: ocrFields.invoice_number,
@@ -63,7 +68,7 @@ class InvoiceService {
 
   async approve(id, organizationId, userId) {
     const updated = await this.repo.update(
-      (i) => i.id === id && i.organization_id === organizationId,
+      { id, organization_id: organizationId },
       (i) => {
         i.status = "approved";
         i.approval_status = "approved";
@@ -77,7 +82,7 @@ class InvoiceService {
 
   async reject(id, organizationId, userId, reason) {
     const updated = await this.repo.update(
-      (i) => i.id === id && i.organization_id === organizationId,
+      { id, organization_id: organizationId },
       (i) => {
         i.status = "rejected";
         i.approval_status = "rejected";

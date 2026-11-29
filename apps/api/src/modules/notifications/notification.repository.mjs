@@ -1,5 +1,5 @@
 import { BaseRepository } from "../../core/repository.mjs";
-import { store } from "../../store.mjs";
+import { db } from "../../db/index.mjs";
 
 export class NotificationRepository extends BaseRepository {
   constructor() {
@@ -7,26 +7,24 @@ export class NotificationRepository extends BaseRepository {
   }
 
   async listByUser(userId, organizationId) {
-    return this.list((notif) => notif.user_id === userId && notif.organization_id === organizationId);
+    return this.list({ user_id: userId, organization_id: organizationId }, { orderBy: { field: "created_at", dir: "desc" } });
   }
 
   async findPreference(userId, organizationId) {
-    await store.load();
-    return store.find("notification_preferences", (p) => p.user_id === userId && p.organization_id === organizationId);
+    return db().find("notification_preferences", { user_id: userId, organization_id: organizationId });
   }
 
   async savePreference(prefRecord) {
-    await store.load();
-    const existing = store.find("notification_preferences", (p) => p.user_id === prefRecord.user_id && p.organization_id === prefRecord.organization_id);
-    if (existing) {
-      Object.assign(existing, prefRecord, { updated_at: new Date().toISOString() });
-      await store.save();
-      return existing;
-    }
-    const inserted = store.insert("notification_preferences", prefRecord);
-    await store.save();
-    return inserted;
+    return db().transaction(async () => {
+      const where = { user_id: prefRecord.user_id, organization_id: prefRecord.organization_id };
+      const existing = await db().find("notification_preferences", where, { forUpdate: true });
+      if (existing) {
+        return db().update("notification_preferences", where, (p) => Object.assign(p, prefRecord));
+      }
+      return db().insert("notification_preferences", { id: "npref_" + crypto.randomUUID(), ...prefRecord });
+    });
   }
 }
 
 export const notificationRepository = new NotificationRepository();
+export default notificationRepository;

@@ -17,11 +17,11 @@ class ExportService {
     let rawList = [];
 
     if (resource === "transactions") {
-      rawList = await this.txnRepo.list((t) => t.organization_id === organizationId && !t.deleted_at);
+      rawList = await this.txnRepo.list({ organization_id: organizationId, deleted_at: null });
     } else if (resource === "invoices") {
-      rawList = await this.invRepo.list((i) => i.organization_id === organizationId && !i.deleted_at);
+      rawList = await this.invRepo.list({ organization_id: organizationId, deleted_at: null });
     } else if (resource === "payments") {
-      rawList = await this.payRepo.list((p) => p.organization_id === organizationId && !p.deleted_at);
+      rawList = await this.payRepo.list({ organization_id: organizationId, deleted_at: null });
     }
 
     if (format === "json") {

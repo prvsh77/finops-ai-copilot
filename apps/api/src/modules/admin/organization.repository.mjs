@@ -1,5 +1,5 @@
 import { BaseRepository } from "../../core/repository.mjs";
-import { store } from "../../store.mjs";
+import { db } from "../../db/index.mjs";
 
 export class OrganizationRepository extends BaseRepository {
   constructor() {
@@ -7,20 +7,17 @@ export class OrganizationRepository extends BaseRepository {
   }
 
   async findActiveById(id) {
-    return this.find((org) => org.id === id && !org.deleted_at);
+    return this.find({ id, deleted_at: null });
   }
 
   async findSettings(organizationId) {
-    await store.load();
-    return store.find("organization_settings", (set) => set.organization_id === organizationId);
+    return db().find("organization_settings", { organization_id: organizationId });
   }
 
   async createSettings(settingsRecord) {
-    await store.load();
-    const inserted = store.insert("organization_settings", settingsRecord);
-    await store.save();
-    return inserted;
+    return db().insert("organization_settings", settingsRecord);
   }
 }
 
 export const organizationRepository = new OrganizationRepository();
+export default organizationRepository;

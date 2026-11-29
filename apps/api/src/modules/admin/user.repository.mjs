@@ -6,18 +6,20 @@ export class UserRepository extends BaseRepository {
     super("users");
   }
 
+  // Unscoped by design: login identifies the tenant from the (globally unique) email.
   async findByEmail(email) {
-    const norm = normalizeEmail(email);
-    return this.find((user) => normalizeEmail(user.email) === norm && !user.deleted_at);
+    return this.find({ email: normalizeEmail(email), deleted_at: null }, { unscoped: true });
   }
 
+  // Unscoped by design: used to resolve the authenticated principal from a verified token.
   async findActiveById(id) {
-    return this.find((user) => user.id === id && user.status === "active" && !user.deleted_at);
+    return this.find({ id, status: "active", deleted_at: null }, { unscoped: true });
   }
 
   async listByOrganization(organizationId) {
-    return this.list((user) => user.organization_id === organizationId && !user.deleted_at);
+    return this.list({ organization_id: organizationId, deleted_at: null }, { orderBy: { field: "created_at", dir: "asc" } });
   }
 }
 
 export const userRepository = new UserRepository();
+export default userRepository;

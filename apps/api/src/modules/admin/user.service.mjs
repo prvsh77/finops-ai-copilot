@@ -6,8 +6,10 @@ class UserService {
     this.repo = repo;
   }
 
+  // Lookups by id are unscoped: ids come from verified tokens, and admin routes check the
+  // target's organization before acting (admin.routes.mjs#getUserInOrg).
   async getById(id) {
-    return this.repo.find((user) => user.id === id && !user.deleted_at);
+    return this.repo.find({ id, deleted_at: null }, { unscoped: true });
   }
 
   async getActiveById(id) {
@@ -27,7 +29,7 @@ class UserService {
   }
 
   async update(id, updater, req, actorId) {
-    const user = await this.repo.update((u) => u.id === id, updater);
+    const user = await this.repo.update({ id }, updater, { unscoped: true });
     if (user) {
       await auditService.log({
         req,
@@ -43,9 +45,9 @@ class UserService {
   }
 
   async delete(id, req, actorId) {
-    const user = await this.repo.find((u) => u.id === id);
+    const user = await this.repo.find({ id }, { unscoped: true });
     if (!user) return false;
-    const ok = await this.repo.delete((u) => u.id === id);
+    const ok = await this.repo.delete({ id, organization_id: user.organization_id });
     if (ok) {
       await auditService.log({
         req,
@@ -59,20 +61,31 @@ class UserService {
     return ok;
   }
 
+  /** Atomically records a used TOTP time step; returns false if it was already used (replay). */
+  async consumeMfaCounter(userId, counter) {
+    let accepted = false;
+    await this.repo.update({ id: userId }, (u) => {
+      if ((u.mfa_last_counter ?? -1) >= counter) return; // replay: leave the row unchanged
+      u.mfa_last_counter = counter;
+      accepted = true;
+    }, { unscoped: true });
+    return accepted;
+  }
+
   async incrementFailedLogins(user) {
-    return this.repo.update((u) => u.id === user.id, (u) => {
+    return this.repo.update({ id: user.id }, (u) => {
       u.failed_login_attempts += 1;
       if (u.failed_login_attempts >= 5) {
         u.locked_until = new Date(Date.now() + 15 * 60 * 1000).toISOString();
       }
-    });
+    }, { unscoped: true });
   }
 
   async resetFailedLogins(user) {
-    return this.repo.update((u) => u.id === user.id, (u) => {
+    return this.repo.update({ id: user.id }, (u) => {
       u.failed_login_attempts = 0;
       u.locked_until = null;
-    });
+    }, { unscoped: true });
   }
 }
 

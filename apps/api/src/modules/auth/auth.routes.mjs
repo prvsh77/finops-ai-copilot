@@ -1,7 +1,7 @@
 import { authService } from "./auth.service.mjs";
 import { ok, noContent } from "../../http.mjs";
 import { rateLimit } from "../../rate-limit.mjs";
-import { validationError, unauthorized } from "../../errors.mjs";
+import { validationError, unauthorized, forbidden } from "../../errors.mjs";
 import { assertRequired, normalizeEmail } from "../../../../../packages/shared/src/contracts.mjs";
 import { config } from "../../config.mjs";
 import { verifyToken } from "../../security.mjs";
@@ -22,7 +22,6 @@ export async function handleAuthRoutes(req, res, method, path) {
     if (details.length) throw validationError(details);
 
     const result = await authService.register(body, req);
-    result.user.password_hash = undefined;
     ok(req, res, result, 201);
     return true;
   }
@@ -34,7 +33,6 @@ export async function handleAuthRoutes(req, res, method, path) {
     if (details.length) throw validationError(details);
 
     const result = await authService.login(body, req);
-    if (result.user) result.user.password_hash = undefined;
     ok(req, res, result);
     return true;
   }
@@ -70,8 +68,8 @@ export async function handleAuthRoutes(req, res, method, path) {
     const details = assertRequired(req.body, ["mfa_token", "code"]);
     if (details.length) throw validationError(details);
 
+    rateLimit(req, `mfa:${req.socket.remoteAddress}`, 10, 60 * 1000);
     const result = await authService.mfaVerify(req.body, req);
-    result.user.password_hash = undefined;
     ok(req, res, result);
     return true;
   }
@@ -85,10 +83,11 @@ export async function handleAuthRoutes(req, res, method, path) {
   // Protected auth routes below
   if (path.startsWith("/auth") || path.startsWith("/sessions")) {
     if (!req.user) throw unauthorized();
+    // MFA, logout and session management act on a human user's credentials; API keys have none.
+    if (req.user.api_key_id) throw forbidden("API keys cannot manage user credentials or sessions.");
 
     if (method === "POST" && path === "/auth/logout") {
-      const token = req.headers.authorization?.replace(/^Bearer\s+/i, "");
-      await authService.logout(token, req.user, req);
+      await authService.logout(req.user, req);
       noContent(res);
       return true;
     }
@@ -104,13 +103,12 @@ export async function handleAuthRoutes(req, res, method, path) {
       if (details.length) throw validationError(details);
 
       const user = await authService.mfaConfirm(req.user, req.body.code, req);
-      user.password_hash = undefined;
       ok(req, res, { message: "MFA has been enabled successfully.", user });
       return true;
     }
 
     if (method === "GET" && path === "/sessions") {
-      const sessions = await authService.listSessions(req.user.id);
+      const sessions = await authService.listSessions(req.user.id, req.user.organization_id);
       ok(req, res, sessions);
       return true;
     }

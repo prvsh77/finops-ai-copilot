@@ -1,13 +1,16 @@
 import { invoiceService } from "./invoice.service.mjs";
 import { ok, noContent } from "../../http.mjs";
 import { notFound, validationError, unauthorized } from "../../errors.mjs";
-import { assertRequired } from "../../../../../packages/shared/src/contracts.mjs";
+import { assertRequired, permissions } from "../../../../../packages/shared/src/contracts.mjs";
+import { requirePermission } from "../../authz.mjs";
+import { assertIdStrings } from "../../core/validate.mjs";
 
 export async function handleInvoiceRoutes(req, res, method, path) {
   const isInvoicePath = path.startsWith("/invoices");
   if (!isInvoicePath) return false;
 
   if (!req.user) throw unauthorized();
+  requirePermission(req, method === "GET" ? permissions.readInvoices : /\/(approve|reject)$/.test(path) ? permissions.approveInvoices : permissions.writeInvoices);
 
   const url = new URL(req.url, "http://localhost");
 
@@ -32,6 +35,7 @@ export async function handleInvoiceRoutes(req, res, method, path) {
 
   // POST /invoices/upload
   if (method === "POST" && path === "/invoices/upload") {
+    assertIdStrings(req.body, ["vendor_id"], { optional: true });
     const details = assertRequired(req.body, ["file_name", "amount"]);
     if (details.length) throw validationError(details);
     const result = await invoiceService.uploadAndProcess(req.user.organization_id, req.body);

@@ -19,9 +19,9 @@ class FraudService {
   }
 
   async runAnalysis(organizationId) {
-    const txns = await this.txnRepo.list((t) => t.organization_id === organizationId && !t.deleted_at);
-    const invoices = await this.invRepo.list((i) => i.organization_id === organizationId && !i.deleted_at);
-    const payments = await this.payRepo.list((p) => p.organization_id === organizationId && !p.deleted_at);
+    const txns = await this.txnRepo.list({ organization_id: organizationId, deleted_at: null });
+    const invoices = await this.invRepo.list({ organization_id: organizationId, deleted_at: null });
+    const payments = await this.payRepo.list({ organization_id: organizationId, deleted_at: null });
 
     const alerts = [];
 
@@ -109,7 +109,7 @@ class FraudService {
     // Save alerts to database
     for (const alert of alerts) {
       // Check if duplicate alert exists to avoid duplicate seed issues
-      const existing = await this.alertRepo.find((a) => a.organization_id === organizationId && a.type === alert.type && a.reason === alert.reason);
+      const existing = await this.alertRepo.find({ organization_id: organizationId, type: alert.type, reason: alert.reason });
       if (!existing) {
         await this.alertRepo.insert(alert);
         eventBus.publish("fraud.alert.created", alert);
